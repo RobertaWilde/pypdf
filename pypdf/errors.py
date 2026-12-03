@@ -24,6 +24,18 @@ class PdfReadError(PyPdfError):
     """Raised when there is an issue reading a PDF file."""
 
 
+class PdfPermissionError(PyPdfError, PermissionError):
+    """Raised when an operation is not permitted by the PDF access permissions.
+
+    This also inherits from the built-in :class:`PermissionError` so callers
+    can handle permission denials with either pypdf's exception hierarchy or
+    the standard-library exception type.
+    """
+
+
+PermissionDeniedError = PdfPermissionError
+
+
 class PageSizeNotDefinedError(PyPdfError):
     """Raised when the page size of a PDF document is not defined."""
 

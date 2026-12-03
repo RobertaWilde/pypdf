@@ -44,6 +44,12 @@ from typing import (
 )
 
 from ._configuration import get_configuration
+from ._permissions import (
+    ANNOTATION_PERMISSIONS,
+    COPY_PERMISSIONS,
+    PAGE_MODIFY_PERMISSIONS,
+    ensure_document_permission,
+)
 from ._protocols import PdfCommonDocProtocol
 from ._text_extraction import (
     _layout_mode,
@@ -136,6 +142,18 @@ def _get_font_resources(resources: Any) -> DictionaryObject:
         )
         return DictionaryObject()
     return fonts
+
+
+def _page_permission_document(page: "PageObject") -> Any:
+    """Return the reader/writer owning a page, when a permission API exists."""
+    document = getattr(page, "pdf", None)
+    if hasattr(document, "check_permission"):
+        return document
+    indirect_reference = getattr(page, "indirect_reference", None)
+    document = getattr(indirect_reference, "pdf", None)
+    if hasattr(document, "check_permission"):
+        return document
+    return None
 
 
 def _get_rectangle(self: Any, name: str, defaults: Iterable[str]) -> RectangleObject:
@@ -823,6 +841,9 @@ class PageObject(DictionaryObject):
             >>> images = page.images
 
         """
+        permission_document = _page_permission_document(self)
+        if permission_document is not None:
+            ensure_document_permission(permission_document, COPY_PERMISSIONS, "extract images")
         return VirtualListImages(self._get_ids_image, self._get_image)
 
     @property
@@ -1205,6 +1226,13 @@ class PageObject(DictionaryObject):
         Args:
             content: new content; if None delete the content field.
         """
+        permission_document = _page_permission_document(self)
+        if permission_document is not None:
+            ensure_document_permission(
+                permission_document,
+                PAGE_MODIFY_PERMISSIONS,
+                "replace or modify page contents",
+            )
         if not hasattr(self, "indirect_reference") or self.indirect_reference is None:
             # the page is not attached : the content is directly attached.
             self[NameObject(PageAttributes.CONTENTS)] = content
@@ -2297,6 +2325,11 @@ class PageObject(DictionaryObject):
             The extracted text
 
         """
+        permission_document = _page_permission_document(self)
+        if permission_document is not None:
+            ensure_document_permission(
+                permission_document, COPY_PERMISSIONS, "extract text"
+            )
         if extraction_mode not in ["plain", "layout"]:
             raise ValueError(f"Invalid text extraction mode '{extraction_mode}'")
         if extraction_mode == "layout":
@@ -2469,6 +2502,11 @@ class PageObject(DictionaryObject):
         If you append to it, remember to add the object first to the writer
         and only add the indirect object.
         """
+        permission_document = _page_permission_document(self)
+        if permission_document is not None:
+            ensure_document_permission(
+                permission_document, ANNOTATION_PERMISSIONS, "set page annotations"
+            )
         if value is None:
             if "/Annots" not in self:
                 return

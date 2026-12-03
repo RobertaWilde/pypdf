@@ -49,6 +49,7 @@ else:
 from ._configuration import apply_legacy_configuration, get_configuration
 from ._doc_common import PdfDocCommon, convert_to_int
 from ._encryption import Encryption, PasswordType
+from ._permissions import FORM_PERMISSIONS
 from ._utils import (
     WHITESPACES_AS_BYTES,
     StrByteType,
@@ -118,6 +119,9 @@ class PdfReader(PdfDocCommon):
         xref_rebuild_maximum_entries: The maximum number of objects discovered
             while rebuilding a broken cross-reference table, including object
             stream members.
+        enforce_permissions: Whether high-level operations enforce the
+            user-access permission bits after decryption. Defaults to true;
+            the owner password always grants all operations.
 
     """
 
@@ -133,9 +137,11 @@ class PdfReader(PdfDocCommon):
         root_object_recovery_limit: int | None = 10_000,
         xref_stream_maximum_entries: int = 2_000_000,
         xref_rebuild_maximum_entries: int = 2_000_000,
+        enforce_permissions: bool = True,
     ) -> None:
         self.strict = strict
         self.flattened_pages: list[PageObject] | None = None
+        self._permissions_enforced = enforce_permissions
 
         #: Storage of parsed PDF objects.
         self.resolved_objects: dict[tuple[Any, Any], PdfObject | None] = {}
@@ -1804,6 +1810,7 @@ class PdfReader(PdfDocCommon):
             The created object. ``None`` means no object was created.
 
         """
+        self.check_permission(FORM_PERMISSIONS, "add or regroup form fields")
         catalog = self.root_object
 
         if "/AcroForm" not in catalog or not isinstance(

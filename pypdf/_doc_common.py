@@ -44,6 +44,16 @@ from ._configuration import get_configuration
 from ._encryption import Encryption
 from ._page import PageObject, _VirtualList
 from ._page_labels import index2labels
+from ._permissions import (
+    COPY_PERMISSIONS,
+    MODIFY_PERMISSIONS,
+    PAGE_MODIFY_PERMISSIONS,
+    PRINT_PERMISSION,
+    document_allows_permission,
+    ensure_document_permission,
+    ensure_operation_allowed,
+    resolve_document_permissions,
+)
 from ._utils import (
     _TraversalState,
     deprecation_no_replacement,
@@ -307,6 +317,9 @@ class PdfDocCommon(ABC):
     _encryption: Encryption | None = None
 
     _readonly: bool = False
+
+    _permissions_enforced: bool = True
+    _permission_override: UserAccessPermissions | None = None
 
     @property
     @abstractmethod
@@ -1620,6 +1633,8 @@ class PdfDocCommon(ABC):
             logger_warning("Page number is out of range", source=__name__)
             return
 
+        self.check_permission(PAGE_MODIFY_PERMISSIONS, "remove page")
+
         ind = self.pages[page].indirect_reference
         # `pages` is typed as a Sequence because it is not a list, but the
         # concrete _VirtualList does implement deletion.
@@ -1659,6 +1674,66 @@ class PdfDocCommon(ABC):
         if self._encryption is None:
             return None
         return UserAccessPermissions(self._encryption.permissions)
+
+    @property
+    def effective_user_access_permissions(self) -> UserAccessPermissions | None:
+        """
+        Get the permissions currently enforced for this document object.
+
+        Unlike :attr:`user_access_permissions`, this applies the owner-password
+        bypass and permission context inherited by a writer cloned from a
+        reader. ``None`` means that no restriction applies (for example an
+        unencrypted document).
+        """
+        return resolve_document_permissions(self)
+
+    def has_permission(self, permission: UserAccessPermissions | int) -> bool:
+        """
+        Return whether the current permission context grants ``permission``.
+
+        A combined flag value is treated as a union: the operation is allowed
+        when at least one requested bit is set.
+        """
+        return document_allows_permission(self, permission)
+
+    def check_permission(
+        self,
+        permission: UserAccessPermissions | int,
+        operation: str = "operation",
+    ) -> None:
+        """
+        Raise :class:`~pypdf.errors.PdfPermissionError` if ``permission`` is denied.
+
+        Args:
+            permission: One or more permission bits required by the operation.
+            operation: Human-readable operation name used in the error message.
+        """
+        ensure_document_permission(self, permission, operation)
+
+    def check_operation(self, operation: str) -> None:
+        """
+        Enforce a named high-level operation.
+
+        Supported operations are ``"print"``, ``"copy"``/``"extract"``,
+        ``"modify"``, ``"page_modify"``, ``"assemble"``, ``"annotate"``, and
+        ``"fill_form"``.
+        """
+        ensure_operation_allowed(self, operation)
+
+    @property
+    def can_print(self) -> bool:
+        """Whether printing is allowed by the current permissions."""
+        return self.has_permission(PRINT_PERMISSION)
+
+    @property
+    def can_copy(self) -> bool:
+        """Whether text and graphics extraction/copying is allowed."""
+        return self.has_permission(COPY_PERMISSIONS)
+
+    @property
+    def can_modify(self) -> bool:
+        """Whether content, page assembly, annotation, or form editing is allowed."""
+        return self.has_permission(MODIFY_PERMISSIONS)
 
     @property
     def are_permissions_valid(self) -> bool | None:
@@ -1746,6 +1821,7 @@ class PdfDocCommon(ABC):
     @property
     def attachments(self) -> Mapping[str, list[bytes]]:
         """Mapping of attachment filenames to their content."""
+        self.check_permission(COPY_PERMISSIONS, "extract embedded attachments")
         entries: dict[str, list[EmbeddedFile]] = {}
 
         for entry in self.attachment_list:

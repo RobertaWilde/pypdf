@@ -58,6 +58,14 @@ from ._doc_common import DocumentInformation, PdfDocCommon
 from ._encryption import EncryptAlgorithm, Encryption
 from ._page import PageObject, Transformation
 from ._page_labels import nums_clear_range, nums_insert, nums_next
+from ._permissions import (
+    ANNOTATION_PERMISSIONS,
+    ASSEMBLY_PERMISSIONS,
+    COPY_PERMISSIONS,
+    FORM_PERMISSIONS,
+    MODIFY_PERMISSIONS,
+    PAGE_MODIFY_PERMISSIONS,
+)
 from ._reader import PdfReader
 from ._utils import (
     StrByteType,
@@ -347,6 +355,7 @@ class PdfWriter(PdfDocCommon):
         keep_initial_header: bool = False,
         incremental_clone_object_count_limit: int | None = 500_000,
         incremental_clone_object_id_limit: int | None = 1_000_000,
+        enforce_permissions: bool = True,
     ) -> None:
         self.strict = strict
         """
@@ -354,6 +363,7 @@ class PdfWriter(PdfDocCommon):
         If false, pypdf will try to be forgiving and do something reasonable, but it will log
         a warning message. It is a best-effort approach.
         """
+        self._permissions_enforced = enforce_permissions
 
         self.incremental = incremental or full
 
@@ -458,6 +468,7 @@ class PdfWriter(PdfDocCommon):
         self._page_id2num: dict[int, int] = {}
         self._encryption: Encryption | None = None
         self._encrypt_entry: DictionaryObject | None = None
+        self._permission_override: UserAccessPermissions | None = None
 
         if clone_from is not None:
             if not isinstance(clone_from, PdfReader):
@@ -540,6 +551,7 @@ class PdfWriter(PdfDocCommon):
     @xmp_metadata.setter
     def xmp_metadata(self, value: XmpInformation | bytes | None) -> None:
         """XMP (Extensible Metadata Platform) data."""
+        self.check_permission(MODIFY_PERMISSIONS, "set XMP metadata")
         if value is None:
             if "/Metadata" in self.root_object:
                 del self.root_object["/Metadata"]
@@ -654,10 +666,24 @@ class PdfWriter(PdfDocCommon):
     ) -> PageObject:
         if not isinstance(page, PageObject) or page.get(PagesAttributes.TYPE, None) != Core.PAGE:
             raise ValueError("Invalid page object")
+        self.check_permission(PAGE_MODIFY_PERMISSIONS, "add or insert page")
         assert self.flattened_pages is not None, "mypy"
         page_org = page
         excluded_keys = list(excluded_keys)
         excluded_keys += [PagesAttributes.PARENT, "/StructParents"]
+        source_document = getattr(page_org, "pdf", None)
+        if not hasattr(source_document, "check_permission"):
+            source_reference = getattr(page_org, "indirect_reference", None)
+            source_document = getattr(source_reference, "pdf", None)
+        if (
+            self._permissions_enforced
+            and source_document is not None
+            and source_document is not self
+        ):
+            source_document.check_permission(
+                COPY_PERMISSIONS | PAGE_MODIFY_PERMISSIONS,
+                "import a page from a restricted document",
+            )
         # Acrobat does not accept two indirect references pointing on the same
         # page; therefore in order to add multiple copies of the same
         # page, we need to create a new dictionary for the page, however the
@@ -954,6 +980,7 @@ class PdfWriter(PdfDocCommon):
 
     @open_destination.setter
     def open_destination(self, dest: str | Destination | PageObject | None) -> None:
+        self.check_permission(MODIFY_PERMISSIONS, "set open destination")
         if dest is None:
             with contextlib.suppress(KeyError):
                 del self._root_object["/OpenAction"]
@@ -994,6 +1021,7 @@ class PdfWriter(PdfDocCommon):
             >>> output = PdfWriter()
             >>> output.add_open_action(JavaScript("this.print({bUI:true,bSilent:false,bShrinkToFit:true});"))
         """
+        self.check_permission(MODIFY_PERMISSIONS, "add open action")
         return Action._create_open_action(self, action)
 
     def add_attachment(self, filename: str, data: str | bytes) -> "EmbeddedFile":
@@ -1012,6 +1040,7 @@ class PdfWriter(PdfDocCommon):
             EmbeddedFile instance for the newly created embedded file.
 
         """
+        self.check_permission(MODIFY_PERMISSIONS, "add embedded file")
         return EmbeddedFile._create_new(self, filename, data)
 
     def append_pages_from_reader(
@@ -1037,6 +1066,11 @@ class PdfWriter(PdfDocCommon):
                 document.
 
         """
+        if self._permissions_enforced:
+            reader.check_permission(
+                COPY_PERMISSIONS | ASSEMBLY_PERMISSIONS,
+                "copy pages from a restricted reader",
+            )
         reader_num_pages = len(reader.pages)
         # Copy pages from reader to writer
         for reader_page_number in range(reader_num_pages):
@@ -1164,6 +1198,7 @@ class PdfWriter(PdfDocCommon):
                 annotation itself.
 
         """
+        self.check_permission(FORM_PERMISSIONS, "update form field values")
         acro_form = self._root_object.get(CatalogAttributes.ACRO_FORM, NullObject()).get_object()
         if is_null_or_none(acro_form):
             raise PyPdfError("No /AcroForm dictionary in PDF of PdfWriter Object")
@@ -1464,6 +1499,11 @@ class PdfWriter(PdfDocCommon):
         with contextlib.suppress(AttributeError):
             self._file_identifiers = cast(ArrayObject, reader._file_identifiers).clone(self)
 
+        # A writer is the modification API used after opening a secured reader.
+        # Carry the resolved permission policy forward so cloning cannot bypass
+        # the bits enforced on the source document.
+        self._permission_override = reader.effective_user_access_permissions
+
         if callable(after_page_append):
             for page in cast(
                 ArrayObject, cast(DictionaryObject, self._pages.get_object())["/Kids"]
@@ -1541,6 +1581,11 @@ class PdfWriter(PdfDocCommon):
         self.generate_file_identifiers()
         assert self._file_identifiers
         self._encryption = Encryption.make(alg, permissions_flag, self._file_identifiers[0])
+        if self._permission_override is None:
+            # The writer is producing a new security dictionary.  Its own editing
+            # session is the producer/owner context; the declared flags apply to
+            # readers that open the resulting file with the user password.
+            self._permission_override = ALL_DOCUMENT_PERMISSIONS
         # in case call `encrypt` again
         entry = self._encryption.write_entry(user_password, owner_password, strict=self.strict)
         if self._encrypt_entry:
@@ -1825,6 +1870,7 @@ class PdfWriter(PdfDocCommon):
                 and each value is your new metadata.
 
         """
+        self.check_permission(MODIFY_PERMISSIONS, "add or update document metadata")
         args = {}
         if isinstance(infos, PdfObject):
             infos = cast(DictionaryObject, infos.get_object())
@@ -2007,6 +2053,7 @@ class PdfWriter(PdfDocCommon):
         before: TreeObject | IndirectObject | None = None,
         is_open: bool = True,
     ) -> IndirectObject:
+        self.check_permission(MODIFY_PERMISSIONS, "add outline item")
         page_destination = cast(PageObject, page_destination.get_object())
         if isinstance(page_destination, PageObject):
             return self.add_outline_item_destination(
@@ -2200,6 +2247,7 @@ class PdfWriter(PdfDocCommon):
             A reference to the destination's GoTo action.
 
         """
+        self.check_permission(MODIFY_PERMISSIONS, "add named destination")
         page_ref = self._get_page_reference(page_number)
         if fit is None:
             top = cast(DictionaryObject, page_ref.get_object()).get(PageAttributes.MEDIABOX)
@@ -2221,6 +2269,7 @@ class PdfWriter(PdfDocCommon):
 
     def remove_links(self) -> None:
         """Remove links and annotations from this output."""
+        self.check_permission(ANNOTATION_PERMISSIONS, "remove links")
         for page in self.pages:
             self.remove_objects_from_page(page, ObjectDeletionFlag.ALL_ANNOTATIONS)
 
@@ -2237,6 +2286,7 @@ class PdfWriter(PdfDocCommon):
                 If you want to remove all annotations, use subtypes=None.
 
         """
+        self.check_permission(ANNOTATION_PERMISSIONS, "remove annotations")
         for page in self.pages:
             self._remove_annots_from_page(page, subtypes)
 
@@ -2287,6 +2337,7 @@ class PdfWriter(PdfDocCommon):
                 * font_ids: List of font resource IDs (such as /F1 or /T1_0) to be deleted.
 
         """
+        self.check_permission(PAGE_MODIFY_PERMISSIONS, "remove page objects")
         if isinstance(to_delete, (list, tuple)):
             for to_d in to_delete:
                 self.remove_objects_from_page(page, to_d, text_filters)
@@ -2583,6 +2634,7 @@ class PdfWriter(PdfDocCommon):
                 drawn if this argument is omitted.
 
         """
+        self.check_permission(ANNOTATION_PERMISSIONS, "add URI link")
         page_link = self._get_page_reference(page_number)
         page_ref = cast(dict[str, Any], self.get_object(page_link))
 
@@ -2809,6 +2861,7 @@ class PdfWriter(PdfDocCommon):
             This can be used for popup creation, for example.
 
         """
+        self.check_permission(ANNOTATION_PERMISSIONS, "add annotation")
         page = page_number
         if isinstance(page, int):
             page = self.pages[page]
@@ -3013,6 +3066,12 @@ class PdfWriter(PdfDocCommon):
             # Create a new PdfReader instance using the stream
             # (either file or BytesIO or StringIO) created above
             reader = PdfReader(stream, strict=False)  # type: ignore[arg-type]
+
+        if self._permissions_enforced:
+            reader.check_permission(
+                COPY_PERMISSIONS | ASSEMBLY_PERMISSIONS,
+                "merge pages from a restricted document",
+            )
 
         if excluded_fields is None:
             excluded_fields = ()
@@ -3690,6 +3749,7 @@ class PdfWriter(PdfDocCommon):
         if start is not None and start != 0 and start < 1:
             raise ValueError("If given, start must be greater or equal than one")
 
+        self.check_permission(MODIFY_PERMISSIONS, "set page labels")
         self._set_page_label(page_index_from, page_index_to, style, prefix, start)
 
     def _set_page_label(

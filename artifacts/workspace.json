@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid65633",
+  "B": "/home/dev/feedback/uid65633",
+  "sha": "913112709c92267da4fdef9f505862d5b8925364",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "py-pdf",
+    "repo": "pypdf",
+    "sha": "913112709c92267da4fdef9f505862d5b8925364"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "pypdf",
+    "cloneUrl": "https://github.com/RobertaWilde/pypdf.git"
+  },
+  "at": "2026-12-02T23:24:22.796Z"
+}

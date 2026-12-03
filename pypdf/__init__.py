@@ -16,7 +16,8 @@ from ._reader import PdfReader
 from ._text_extraction import mult
 from ._version import __version__
 from ._writer import ObjectDeletionFlag, PdfWriter
-from .constants import ImageType
+from .constants import ImageType, UserAccessPermissions
+from .errors import PdfPermissionError
 from .pagerange import PageRange, parse_filename_page_ranges
 from .papersizes import PaperSize
 
@@ -40,9 +41,11 @@ __all__ = [
     "PageRange",
     "PaperSize",
     "PasswordType",
+    "PdfPermissionError",
     "PdfReader",
     "PdfWriter",
     "Transformation",
+    "UserAccessPermissions",
     "__version__",
     "_debug_versions",
     "apply_configuration",
